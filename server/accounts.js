@@ -36,15 +36,10 @@ export function companyAnthropicKey(company) {
   return decrypt(company.anthropic_key_enc);
 }
 
-// Stores a new key (encrypted), or clears it when the value is empty.
-export function setAnthropicKey(company, apiKey) {
+// The database columns for a new Anthropic key (encrypted), or cleared columns when the value is empty.
+export function anthropicKeyColumns(apiKey) {
   const key = String(apiKey || '').trim();
-  if (!key) {
-    delete company.anthropic_key_enc;
-    delete company.anthropic_key_hint;
-    return;
-  }
+  if (!key) return { anthropic_key_enc: null, anthropic_key_hint: null };
   if (!encryptionReady()) throw new Error('ENCRYPTION_KEY is not set on the server.');
-  company.anthropic_key_enc = encrypt(key);
-  company.anthropic_key_hint = key.slice(-4);
+  return { anthropic_key_enc: encrypt(key), anthropic_key_hint: key.slice(-4) };
 }

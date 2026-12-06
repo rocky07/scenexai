@@ -166,21 +166,21 @@ const facebook = {
 
   webhook: {
     // Meta checks the URL with a challenge. Any company's verify token can match, since one webhook URL serves all.
-    verify(query) {
+    async verify(query) {
       if (query['hub.mode'] !== 'subscribe') return null;
-      const token = platformConfigRow(facebook.id)?.values?.verify_token;
+      const token = (await platformConfigRow(facebook.id))?.values?.verify_token;
       const match = Boolean(token) && decrypt(token) === query['hub.verify_token'];
       return match ? query['hub.challenge'] : null;
     },
 
     // Returns true when the event was accepted. Messages are fetched by the inbox, so nothing is stored here.
-    handle(body, rawBody, signature) {
+    async handle(body, rawBody, signature) {
       const entry = body.entry?.[0];
-      const connection = entry && findByExternal(facebook.id, String(entry.id));
+      const connection = entry && (await findByExternal(facebook.id, String(entry.id)));
       if (!connection) return { ok: true, note: 'unknown page' };
 
       // The app secret comes from the company that owns this Page.
-      const { app_secret: secret } = getConfig(connection.company_id, facebook);
+      const { app_secret: secret } = await getConfig(connection.company_id, facebook);
       const expected = 'sha256=' + crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
       const valid = signature && signature.length === expected.length &&
         crypto.timingSafeEqual(Buffer.from(expected), Buffer.from(signature));

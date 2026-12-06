@@ -11,7 +11,7 @@ import { Ollama } from 'ollama';
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '127.0.0.1';
 const OLLAMA_HOST = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
-const DEFAULT_MODEL = process.env.DEFAULT_MODEL || 'qwen3.5:4b';
+const DEFAULT_MODEL = process.env.DEFAULT_MODEL || 'qwen2.5:3b';
 // Qwen models can "think" before answering, which is slow. Thinking stays off unless ENABLE_THINKING=true.
 const ENABLE_THINKING = process.env.ENABLE_THINKING === 'true';
 const JOB_TIMEOUT_MS = Number(process.env.JOB_TIMEOUT_MS || 120_000);
@@ -47,6 +47,8 @@ const worker = new Worker(
       ],
       stream: false,
       think: ENABLE_THINKING,
+      // Cap the reply length and context so one reply can't run for minutes.
+      options: { num_predict: Number(process.env.MAX_REPLY_TOKENS || 512), num_ctx: Number(process.env.NUM_CTX || 4096) },
     });
     return response.message.content;
   },

@@ -1,6 +1,6 @@
 // Scheduled briefings (daily briefing, weekly review, content ideas) and search across the workspace.
 import crypto from 'node:crypto';
-import { db, save } from './store.js';
+import { query, likeEscape } from './db.js';
 import { complete } from './ai.js';
 import { plugins } from './plugins/index.js';
 import { connectionsFor, connectionWithToken } from './plugins/shared.js';
@@ -37,6 +37,8 @@ export const KINDS = {
   },
 };
 
+const TASK_ORDER = "case kind when 'daily_briefing' then 1 when 'weekly_review' then 2 else 3 end";
+
 function nextRun(frequency, hour, weekday, from = new Date()) {
   const d = new Date(from);
   d.setHours(hour, 0, 0, 0);
@@ -49,51 +51,38 @@ function nextRun(frequency, hour, weekday, from = new Date()) {
   return d.toISOString();
 }
 
-function tables() {
-  const state = db();
-  state.scheduled ||= [];
-  state.briefings ||= [];
-  return state;
-}
-
-// Creates the three default tasks for a company the first time they're needed.
-export function tasksFor(companyId) {
-  const state = tables();
+// Creates the three default tasks for a company the first time they're needed, then returns them.
+export async function tasksFor(companyId) {
   for (const [kind, def] of Object.entries(KINDS)) {
-    if (state.scheduled.some((t) => t.company_id === companyId && t.kind === kind)) continue;
-    state.scheduled.push({
-      id: crypto.randomUUID(),
-      company_id: companyId,
-      kind,
-      enabled: true,
-      frequency: def.frequency,
-      hour: def.hour,
-      weekday: def.weekday,
-      last_run_at: null,
-      next_run_at: nextRun(def.frequency, def.hour, def.weekday),
-      last_error: null,
-    });
+    await query(
+      `insert into scheduled (id, company_id, kind, enabled, frequency, hour, weekday, next_run_at)
+       values ($1, $2, $3, true, $4, $5, $6, $7)
+       on conflict (company_id, kind) do nothing`,
+      [crypto.randomUUID(), companyId, kind, def.frequency, def.hour, JSON.stringify(def.weekday), nextRun(def.frequency, def.hour, def.weekday)],
+    );
   }
-  save();
-  return state.scheduled.filter((t) => t.company_id === companyId);
+  const { rows } = await query(`select * from scheduled where company_id = $1 order by ${TASK_ORDER}`, [companyId]);
+  return rows;
 }
 
-export function updateTask(companyId, taskId, { enabled, hour, weekday }) {
-  const task = tasksFor(companyId).find((t) => t.id === taskId);
+export async function updateTask(companyId, taskId, { enabled, hour, weekday }) {
+  const task = (await tasksFor(companyId)).find((t) => t.id === taskId);
   if (!task) return null;
-  if (typeof enabled === 'boolean') task.enabled = enabled;
-  if (Number.isInteger(hour) && hour >= 0 && hour <= 23) task.hour = hour;
-  if (task.frequency === 'weekly' && Number.isInteger(weekday) && weekday >= 0 && weekday <= 6) task.weekday = weekday;
-  task.next_run_at = nextRun(task.frequency, task.hour, task.weekday);
-  save();
-  return task;
+  const next = { enabled: task.enabled, hour: task.hour, weekday: task.weekday };
+  if (typeof enabled === 'boolean') next.enabled = enabled;
+  if (Number.isInteger(hour) && hour >= 0 && hour <= 23) next.hour = hour;
+  if (task.frequency === 'weekly' && Number.isInteger(weekday) && weekday >= 0 && weekday <= 6) next.weekday = weekday;
+  const nextAt = nextRun(task.frequency, next.hour, next.weekday);
+  const { rows } = await query(
+    'update scheduled set enabled = $2, hour = $3, weekday = $4, next_run_at = $5 where id = $1 returning *',
+    [task.id, next.enabled, next.hour, JSON.stringify(next.weekday), nextAt],
+  );
+  return rows[0];
 }
 
-export function briefingsFor(companyId, limit = 30) {
-  return tables()
-    .briefings.filter((b) => b.company_id === companyId)
-    .sort((a, b) => b.created_at.localeCompare(a.created_at))
-    .slice(0, limit);
+export async function briefingsFor(companyId, limit = 30) {
+  const { rows } = await query('select * from briefings where company_id = $1 order by created_at desc limit $2', [companyId, limit]);
+  return rows;
 }
 
 // Gathers what the model should look at: company profile, connected inboxes, recent chats.
@@ -104,8 +93,8 @@ async function gatherContext(company) {
   }
 
   for (const plugin of plugins.filter((p) => p.capabilities.inbox)) {
-    for (const account of connectionsFor(company.id, plugin.id)) {
-      const conn = connectionWithToken(company.id, plugin.id, account.id);
+    for (const account of await connectionsFor(company.id, plugin.id)) {
+      const conn = await connectionWithToken(company.id, plugin.id, account.id);
       try {
         const conversations = await plugin.inbox.conversations(conn);
         lines.push(`${plugin.name} – ${account.name}: ${conversations.length} recent conversations`);
@@ -119,8 +108,8 @@ async function gatherContext(company) {
   }
 
   for (const plugin of plugins.filter((p) => p.capabilities.feed)) {
-    for (const account of connectionsFor(company.id, plugin.id)) {
-      const conn = connectionWithToken(company.id, plugin.id, account.id);
+    for (const account of await connectionsFor(company.id, plugin.id)) {
+      const conn = await connectionWithToken(company.id, plugin.id, account.id);
       try {
         const posts = (await plugin.feed.posts(conn, 10)).slice(0, 5);
         lines.push(`${plugin.name} – ${account.name}: top recent posts by engagement`);
@@ -137,13 +126,15 @@ async function gatherContext(company) {
     }
   }
 
-  const recentChats = tables().chats.filter((c) => c.company_id === company.id).slice(0, 8);
+  const { rows: recentChats } = await query(
+    'select title from chats where company_id = $1 order by updated_at desc limit 8',
+    [company.id],
+  );
   if (recentChats.length) lines.push(`Recent chats: ${recentChats.map((c) => `"${c.title}"`).join(', ')}`);
 
   return lines.join('\n').slice(0, 6000) || 'No connected accounts or recent activity yet.';
 }
 
-// Tries Claude first when a key is set, then falls back to the local model if Claude fails.
 // Pulls the structured posts out of a content-ideas reply. Returns [] if the reply isn't valid JSON.
 export function parsePosts(text) {
   const match = String(text).match(/\[[\s\S]*\]/);
@@ -163,6 +154,7 @@ function readable(posts, fallback) {
   return posts.map((p, i) => `${i + 1}. ${p.hook}\n${p.text}`).join('\n\n');
 }
 
+// Tries Claude first when a key is set, then falls back to the local model if Claude fails.
 async function generate(company, kind) {
   const context = await gatherContext(company);
   const system = [
@@ -190,46 +182,47 @@ const MAX_AUTO_POSTS = 3;
 // Publishes up to MAX_AUTO_POSTS posts from a briefing to the owner's chosen accounts.
 async function autoPublish(company, briefing) {
   for (const post of briefing.posts.slice(0, MAX_AUTO_POSTS)) {
-    await publishToTargets(company.id, post.text, company.auto_post.targets, { auto: true, source: briefing.id });
+    await publishToTargets(company.id, post.text, company.auto_post.targets, { auto: true });
   }
 }
 
 export async function runTask(companyId, task) {
-  const state = tables();
-  const company = state.companies.find((c) => c.id === companyId);
-  const now = new Date().toISOString();
+  const { rows: companies } = await query('select * from companies where id = $1', [companyId]);
+  const company = companies[0];
+  const nextAt = () => nextRun(task.frequency, task.hour, task.weekday);
   try {
     const { content, provider, fellBack } = await generate(company, task.kind);
     const posts = task.kind === 'content_ideas' ? parsePosts(content) : [];
-    const briefing = {
-      id: crypto.randomUUID(),
-      company_id: companyId,
-      kind: task.kind,
-      title: KINDS[task.kind].title,
-      content: readable(posts, content),
-      posts,
-      provider,
-      created_at: now,
-    };
-    state.briefings.push(briefing);
-    state.briefings = state.briefings.slice(-500);
+    const { rows: briefingRows } = await query(
+      `insert into briefings (id, company_id, kind, title, content, posts, provider, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, now()) returning *`,
+      [crypto.randomUUID(), companyId, task.kind, KINDS[task.kind].title, readable(posts, content), JSON.stringify(posts), provider],
+    );
+    const briefing = briefingRows[0];
+    // Keep the newest 500 briefings per company.
+    await query(
+      `delete from briefings where company_id = $1 and id not in
+         (select id from briefings where company_id = $1 order by created_at desc limit 500)`,
+      [companyId],
+    );
     // Auto-post runs only if the owner turned it on for this company.
     if (posts.length && company.auto_post?.enabled && company.auto_post.targets?.length) {
       autoPublish(company, briefing).catch((err) => console.error('Auto-post failed:', err.message));
     }
     // Say so when the local model wrote it, so the owner knows why it differs.
-    task.note = fellBack ? 'Claude was unavailable, so the local model wrote the last briefing.' : null;
-    task.last_error = null;
-    task.last_run_at = now;
-    task.next_run_at = nextRun(task.frequency, task.hour, task.weekday);
-    save();
+    const note = fellBack ? 'Claude was unavailable, so the local model wrote the last briefing.' : null;
+    await query(
+      'update scheduled set note = $2, last_error = null, last_run_at = now(), next_run_at = $3 where id = $1',
+      [task.id, note, nextAt()],
+    );
     return briefing;
   } catch (err) {
     // Still move the schedule forward so a failing provider doesn't retry every minute.
-    task.last_error = err.message;
-    task.last_run_at = now;
-    task.next_run_at = nextRun(task.frequency, task.hour, task.weekday);
-    save();
+    await query('update scheduled set last_error = $2, last_run_at = now(), next_run_at = $3 where id = $1', [
+      task.id,
+      err.message,
+      nextAt(),
+    ]);
     throw err;
   }
 }
@@ -239,9 +232,8 @@ async function tick() {
   if (ticking) return;
   ticking = true;
   try {
-    const state = tables();
-    const now = Date.now();
-    for (const task of state.scheduled.filter((t) => t.enabled && new Date(t.next_run_at).getTime() <= now)) {
+    const { rows: due } = await query('select * from scheduled where enabled and next_run_at <= now()');
+    for (const task of due) {
       try {
         await runTask(task.company_id, task);
       } catch (err) {
@@ -254,41 +246,45 @@ async function tick() {
 }
 
 export function startScheduler() {
-  setInterval(tick, 60_000);
+  setInterval(() => tick().catch((err) => console.error('Scheduler error:', err.message)), 60_000);
 }
 
 // ---- Search ----------------------------------------------------------------
 
-export function search(companyId, q) {
-  const needle = q.trim().toLowerCase();
+export async function search(companyId, q) {
+  const needle = q.trim();
   if (!needle) return { chats: [], briefings: [], plugins: [], accounts: [] };
-  const has = (text) => String(text || '').toLowerCase().includes(needle);
-  const state = tables();
+  const pattern = `%${likeEscape(needle)}%`;
+  const lower = needle.toLowerCase();
+  const has = (text) => String(text || '').toLowerCase().includes(lower);
 
-  const chatIds = new Set();
-  const chats = state.chats.filter((c) => c.company_id === companyId);
-  for (const msg of state.messages) {
-    if (has(msg.content)) chatIds.add(msg.chat_id);
-  }
-  const chatHits = chats
-    .filter((c) => has(c.title) || chatIds.has(c.id))
-    .slice(0, 10)
-    .map((c) => ({ id: c.id, title: c.title, updated_at: c.updated_at }));
+  const { rows: chatRows } = await query(
+    `select id, title, updated_at from chats c
+     where company_id = $1 and (title ilike $2 or exists (
+       select 1 from messages m where m.chat_id = c.id and m.content ilike $2))
+     order by updated_at desc limit 10`,
+    [companyId, pattern],
+  );
+  const chats = chatRows.map((c) => ({ id: c.id, title: c.title, updated_at: c.updated_at }));
 
-  const briefingHits = briefingsFor(companyId, 200)
-    .filter((b) => has(b.title) || has(b.content))
-    .slice(0, 10)
-    .map((b) => ({ id: b.id, title: b.title, created_at: b.created_at }));
+  const { rows: briefingRows } = await query(
+    `select id, title, created_at from briefings
+     where company_id = $1 and (title ilike $2 or content ilike $2)
+     order by created_at desc limit 10`,
+    [companyId, pattern],
+  );
+  const briefings = briefingRows.map((b) => ({ id: b.id, title: b.title, created_at: b.created_at }));
 
   const pluginHits = plugins
     .filter((p) => has(p.name) || has(p.description))
     .map((p) => ({ id: p.id, name: p.name }));
 
-  const accountHits = plugins.flatMap((p) =>
-    connectionsFor(companyId, p.id)
-      .filter((c) => has(c.name))
-      .map((c) => ({ plugin_id: p.id, plugin_name: p.name, id: c.id, name: c.name })),
-  );
+  const accountHits = [];
+  for (const p of plugins) {
+    for (const c of await connectionsFor(companyId, p.id)) {
+      if (has(c.name)) accountHits.push({ plugin_id: p.id, plugin_name: p.name, id: c.id, name: c.name });
+    }
+  }
 
-  return { chats: chatHits, briefings: briefingHits, plugins: pluginHits, accounts: accountHits };
+  return { chats, briefings, plugins: pluginHits, accounts: accountHits };
 }

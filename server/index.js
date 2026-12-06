@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import express from 'express';
-import { db, save } from './store.js';
+import { query, tx, route } from './db.js';
 import { hashPassword, verifyPassword, createSession, deleteSession, requireAuth, publicUser } from './auth.js';
 import { providerStatus, complete } from './ai.js';
 import { publicCompany, companyAnthropicKey } from './accounts.js';
@@ -29,58 +29,47 @@ app.use((req, res, next) => {
 });
 
 const id = () => crypto.randomUUID();
-const now = () => new Date().toISOString();
 
 const PROFILE_FIELDS = ['name', 'products', 'brand_voice', 'target_audience'];
 
-function seedFirstUser() {
-  const state = db();
-  if (state.users.length) return;
+async function seedFirstUser() {
+  const { rows } = await query('select count(*)::int as n from users');
+  if (rows[0].n > 0) return;
 
-  const companyId = id();
-  state.companies.push({
-    id: companyId,
-    name: 'My Company',
-    products: '',
-    brand_voice: '',
-    target_audience: '',
-    created_at: now(),
-    active: true,
-    auto_post_allowed: false,
+  await tx(async (client) => {
+    const { rows: companies } = await client.query(
+      "insert into companies (id, name, products, brand_voice, target_audience, active, auto_post_allowed) values ($1, 'My Company', '', '', '', true, false) returning id",
+      [id()],
+    );
+    await client.query(
+      "insert into users (id, company_id, email, name, password, role, active) values ($1, $2, $3, 'Demo User', $4, 'admin', true)",
+      [id(), companies[0].id, process.env.SEED_EMAIL || 'demo@scenex.local', hashPassword(process.env.SEED_PASSWORD || 'changeme123')],
+    );
   });
-  state.users.push({
-    id: id(),
-    company_id: companyId,
-    email: process.env.SEED_EMAIL || 'demo@scenex.local',
-    name: 'Demo User',
-    password: hashPassword(process.env.SEED_PASSWORD || 'changeme123'),
-    role: 'admin',
-    active: true,
-  });
-  save();
   console.log(`Seeded login: ${process.env.SEED_EMAIL || 'demo@scenex.local'} (set SEED_PASSWORD to change the password)`);
 }
 
 // ---- Auth -----------------------------------------------------------------
 
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', route(async (req, res) => {
   const { email = '', password = '' } = req.body;
-  const state = db();
-  const user = state.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+  const { rows } = await query('select * from users where lower(email) = lower($1)', [email.trim()]);
+  const user = rows[0];
   if (!user || !verifyPassword(password, user.password)) {
     return res.status(401).json({ error: 'Wrong email or password.' });
   }
-  const company = state.companies.find((c) => c.id === user.company_id);
+  const { rows: companies } = await query('select * from companies where id = $1', [user.company_id]);
+  const company = companies[0];
   if (user.active === false) return res.status(403).json({ error: 'This account has been disabled.' });
   if (company?.active === false) return res.status(403).json({ error: 'This company account has been disabled.' });
-  const token = createSession(user.id);
+  const token = await createSession(user.id);
   res.json({ token, user: publicUser(user), company: company && publicCompany(company) });
-});
+}));
 
-app.post('/api/auth/logout', requireAuth, (req, res) => {
-  deleteSession(req.token);
+app.post('/api/auth/logout', requireAuth, route(async (req, res) => {
+  await deleteSession(req.token);
   res.json({ ok: true });
-});
+}));
 
 app.get('/api/me', requireAuth, (req, res) => {
   res.json({ user: publicUser(req.user), company: publicCompany(req.company) });
@@ -88,62 +77,62 @@ app.get('/api/me', requireAuth, (req, res) => {
 
 // ---- Company profile ------------------------------------------------------
 
-app.put('/api/company', requireAuth, (req, res) => {
+app.put('/api/company', requireAuth, route(async (req, res) => {
   const body = req.body || {};
   if (!String(body.name || '').trim()) {
     return res.status(400).json({ error: 'Company name is required.' });
   }
-  for (const field of PROFILE_FIELDS) {
-    req.company[field] = String(body[field] || '').trim();
-  }
-  req.company.updated_at = now();
-  save();
-  res.json({ company: publicCompany(req.company) });
-});
+  const values = PROFILE_FIELDS.map((field) => String(body[field] || '').trim());
+  const { rows } = await query(
+    `update companies set name = $2, products = $3, brand_voice = $4, target_audience = $5, updated_at = now()
+     where id = $1 returning *`,
+    [req.company.id, ...values],
+  );
+  res.json({ company: publicCompany(rows[0]) });
+}));
 
 // ---- Chats ----------------------------------------------------------------
 
-function ownChat(req, res) {
-  const chat = db().chats.find((c) => c.id === req.params.id && c.company_id === req.company.id);
-  if (!chat) res.status(404).json({ error: 'Chat not found.' });
-  return chat;
+async function ownChat(req, res) {
+  const { rows } = await query('select * from chats where id = $1 and company_id = $2', [req.params.id, req.company.id]);
+  if (!rows[0]) res.status(404).json({ error: 'Chat not found.' });
+  return rows[0] || null;
 }
 
-app.get('/api/providers', requireAuth, async (req, res) => {
+app.get('/api/providers', requireAuth, route(async (req, res) => {
   res.json({ providers: await providerStatus(companyAnthropicKey(req.company)) });
-});
+}));
 
-app.get('/api/chats', requireAuth, (req, res) => {
-  const chats = db()
-    .chats.filter((c) => c.company_id === req.company.id)
-    .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
-  res.json({ chats });
-});
+app.get('/api/chats', requireAuth, route(async (req, res) => {
+  const { rows } = await query('select * from chats where company_id = $1 order by updated_at desc', [req.company.id]);
+  res.json({ chats: rows });
+}));
 
-app.post('/api/chats', requireAuth, (req, res) => {
-  const state = db();
-  const chat = { id: id(), company_id: req.company.id, user_id: req.user.id, title: 'New chat', created_at: now(), updated_at: now() };
-  state.chats.push(chat);
-  save();
-  res.status(201).json({ chat });
-});
+app.post('/api/chats', requireAuth, route(async (req, res) => {
+  const { rows } = await query(
+    "insert into chats (id, company_id, user_id, title) values ($1, $2, $3, 'New chat') returning *",
+    [id(), req.company.id, req.user.id],
+  );
+  res.status(201).json({ chat: rows[0] });
+}));
 
-app.get('/api/chats/:id', requireAuth, (req, res) => {
-  const chat = ownChat(req, res);
+app.get('/api/chats/:id', requireAuth, route(async (req, res) => {
+  const chat = await ownChat(req, res);
   if (!chat) return;
-  const messages = db().messages.filter((m) => m.chat_id === chat.id);
+  const { rows: messages } = await query(
+    `select id, chat_id, role, content, provider, status, error, created_at from messages
+     where chat_id = $1 order by created_at, (role = 'user') desc`,
+    [chat.id],
+  );
   res.json({ chat, messages });
-});
+}));
 
-app.delete('/api/chats/:id', requireAuth, (req, res) => {
-  const chat = ownChat(req, res);
+app.delete('/api/chats/:id', requireAuth, route(async (req, res) => {
+  const chat = await ownChat(req, res);
   if (!chat) return;
-  const state = db();
-  state.chats = state.chats.filter((c) => c.id !== chat.id);
-  state.messages = state.messages.filter((m) => m.chat_id !== chat.id);
-  save();
+  await query('delete from chats where id = $1', [chat.id]); // messages are removed by the cascade
   res.json({ ok: true });
-});
+}));
 
 function systemPrompt(company) {
   const lines = [
@@ -159,82 +148,87 @@ function systemPrompt(company) {
 
 // The reply is written in the background. This request returns straight away, because API Gateway
 // gives up after 29 seconds and a local model can take longer. The browser checks the chat until the reply is ready.
-app.post('/api/chats/:id/messages', requireAuth, (req, res) => {
-  const chat = ownChat(req, res);
+app.post('/api/chats/:id/messages', requireAuth, route(async (req, res) => {
+  const chat = await ownChat(req, res);
   if (!chat) return;
 
   const content = String(req.body.content || '').trim();
   const provider = req.body.provider === 'claude' ? 'claude' : 'local';
   if (!content) return res.status(400).json({ error: 'Message is empty.' });
 
-  const state = db();
-  const userMessage = { id: id(), chat_id: chat.id, role: 'user', content, created_at: now() };
-  const assistantMessage = {
-    id: id(),
-    chat_id: chat.id,
-    role: 'assistant',
-    content: '',
-    provider,
-    status: 'pending',
-    created_at: now(),
-  };
-  state.messages.push(userMessage, assistantMessage);
-  if (chat.title === 'New chat') chat.title = content.slice(0, 60);
-  chat.updated_at = now();
-  save();
+  const title = chat.title === 'New chat' ? content.slice(0, 60) : chat.title;
+  const { userMessage, assistantMessage, updatedChat } = await tx(async (client) => {
+    const { rows: userRows } = await client.query(
+      "insert into messages (id, chat_id, role, content, status) values ($1, $2, 'user', $3, 'done') returning *",
+      [id(), chat.id, content],
+    );
+    const { rows: assistantRows } = await client.query(
+      "insert into messages (id, chat_id, role, content, provider, status) values ($1, $2, 'assistant', '', $3, 'pending') returning *",
+      [id(), chat.id, provider],
+    );
+    const { rows: chatRows } = await client.query(
+      'update chats set title = $2, updated_at = now() where id = $1 returning *',
+      [chat.id, title],
+    );
+    return { userMessage: userRows[0], assistantMessage: assistantRows[0], updatedChat: chatRows[0] };
+  });
 
-  res.status(202).json({ userMessage, assistantMessage, chat });
+  res.status(202).json({ userMessage, assistantMessage, chat: updatedChat });
   writeReply(req.company, chat.id, assistantMessage.id, provider).catch((err) =>
     console.error('Reply failed:', err.message),
   );
-});
+}));
 
 // Fills in a pending reply. Failures are stored on the message, so the browser can show them.
 async function writeReply(company, chatId, messageId, provider) {
-  const state = db();
-  const reply = state.messages.find((m) => m.id === messageId);
-  if (!reply) return; // The chat was deleted while the reply was being written.
-
   // Keep the last 30 finished messages as context so long chats stay within the model's limits.
-  const history = state.messages
-    .filter((m) => m.chat_id === chatId && m.id !== messageId && m.status !== 'pending' && m.status !== 'error')
-    .slice(-30)
-    .map(({ role, content }) => ({ role, content }));
+  const { rows: history } = await query(
+    `select role, content from messages
+     where chat_id = $1 and id <> $2 and (status is null or status not in ('pending', 'error'))
+     order by created_at desc, (role = 'user') asc limit 30`,
+    [chatId, messageId],
+  );
+  history.reverse();
 
+  let update;
   try {
-    reply.content = await complete({
+    const content = await complete({
       provider,
       system: systemPrompt(company),
       messages: history,
       anthropicKey: companyAnthropicKey(company),
     });
-    reply.status = 'done';
+    update = { content, status: 'done', error: null };
   } catch (err) {
-    reply.status = 'error';
-    reply.error = err.message;
+    update = { content: '', status: 'error', error: err.message };
   }
-  save();
+  await query('update messages set content = $2, status = $3, error = $4 where id = $1', [
+    messageId,
+    update.content,
+    update.status,
+    update.error,
+  ]);
 }
 
 // ---- Scheduled briefings and search ----------------------------------------
 
-app.get('/api/scheduled', requireAuth, (req, res) => {
+app.get('/api/scheduled', requireAuth, route(async (req, res) => {
   res.json({
-    tasks: tasksFor(req.company.id),
-    briefings: briefingsFor(req.company.id),
+    tasks: await tasksFor(req.company.id),
+    briefings: await briefingsFor(req.company.id),
     auto_post: req.company.auto_post || { enabled: false, targets: [] },
     auto_post_allowed: Boolean(req.company.auto_post_allowed),
   });
-});
+}));
 
-app.put('/api/scheduled/:id', requireAuth, (req, res) => {
-  const task = updateTask(req.company.id, req.params.id, req.body || {});
+app.put('/api/scheduled/:id', requireAuth, route(async (req, res) => {
+  const task = await updateTask(req.company.id, req.params.id, req.body || {});
   if (!task) return res.status(404).json({ error: 'Task not found.' });
   res.json({ task });
-});
+}));
 
-app.post('/api/scheduled/:id/run', requireAuth, async (req, res) => {
-  const task = tasksFor(req.company.id).find((t) => t.id === req.params.id);
+app.post('/api/scheduled/:id/run', requireAuth, route(async (req, res) => {
+  const task = (await tasksFor(req.company.id)).find((t) => t.id === req.params.id);
   if (!task) return res.status(404).json({ error: 'Task not found.' });
   try {
     const briefing = await runTask(req.company.id, task);
@@ -242,20 +236,17 @@ app.post('/api/scheduled/:id/run', requireAuth, async (req, res) => {
   } catch (err) {
     res.status(502).json({ error: err.message });
   }
-});
+}));
 
-app.delete('/api/briefings/:id', requireAuth, (req, res) => {
-  const state = db();
-  const before = state.briefings.length;
-  state.briefings = state.briefings.filter((b) => !(b.id === req.params.id && b.company_id === req.company.id));
-  if (state.briefings.length === before) return res.status(404).json({ error: 'Briefing not found.' });
-  save();
+app.delete('/api/briefings/:id', requireAuth, route(async (req, res) => {
+  const { rowCount } = await query('delete from briefings where id = $1 and company_id = $2', [req.params.id, req.company.id]);
+  if (rowCount === 0) return res.status(404).json({ error: 'Briefing not found.' });
   res.json({ ok: true });
-});
+}));
 
-app.get('/api/search', requireAuth, (req, res) => {
-  res.json(search(req.company.id, String(req.query.q || '')));
-});
+app.get('/api/search', requireAuth, route(async (req, res) => {
+  res.json(await search(req.company.id, String(req.query.q || '')));
+}));
 
 // ---- Integrations (plugins) -----------------------------------------------
 
@@ -263,27 +254,37 @@ mountPlugins(app, requireAuth);
 mountDrafts(app, requireAuth);
 mountAdmin(app);
 
+// Any error from an async route ends up here instead of crashing the server.
+app.use((err, req, res, next) => {
+  console.error('Request failed:', err.message);
+  if (res.headersSent) return next(err);
+  res.status(500).json({ error: 'Something went wrong on the server.' });
+});
+
 // ---- Start ----------------------------------------------------------------
 
-seedFirstUser();
+async function start() {
+  await seedFirstUser();
 
-// Accounts created before admins existed: the first user becomes the admin, so someone can manage the platform.
-{
-  const state = db();
-  if (state.users.length && !state.users.some((u) => u.role === 'admin')) {
-    state.users[0].role = 'admin';
-    save();
-  }
+  // Accounts created before admins existed: the first user becomes the admin, so someone can manage the platform.
+  await query(
+    `update users set role = 'admin'
+     where id = (select id from users order by created_at limit 1)
+       and not exists (select 1 from users where role = 'admin')`,
+  );
+
+  // A reply that was still being written when the server stopped can't finish now. Mark it so the browser stops waiting.
+  await query(
+    `update messages set status = 'error',
+       error = 'The server restarted before this reply finished. Please send the message again.'
+     where status = 'pending'`,
+  );
+
+  startScheduler();
+  app.listen(PORT, () => console.log(`Scenex AI API on http://localhost:${PORT}`));
 }
 
-// A reply that was still being written when the server stopped can't finish now. Mark it so the browser stops waiting.
-for (const m of db().messages) {
-  if (m.status === 'pending') {
-    m.status = 'error';
-    m.error = 'The server restarted before this reply finished. Please send the message again.';
-  }
-}
-save();
-
-startScheduler();
-app.listen(PORT, () => console.log(`Scenex AI API on http://localhost:${PORT}`));
+start().catch((err) => {
+  console.error('Startup failed:', err.message);
+  process.exit(1);
+});
