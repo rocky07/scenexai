@@ -71,6 +71,22 @@ app.post('/api/auth/logout', requireAuth, route(async (req, res) => {
   res.json({ ok: true });
 }));
 
+// Lets a customer replace a temporary password. Also signs out their other sessions.
+app.post('/api/auth/change-password', requireAuth, route(async (req, res) => {
+  const current = String(req.body?.current_password || '');
+  const next = String(req.body?.new_password || '');
+  const { rows } = await query('select password from users where id = $1', [req.user.id]);
+  if (!rows[0] || !verifyPassword(current, rows[0].password)) {
+    return res.status(400).json({ error: 'Your current password is not right.' });
+  }
+  if (next.length < 8) return res.status(400).json({ error: 'Passwords need at least 8 characters.' });
+  if (next === current) return res.status(400).json({ error: 'Choose a password different from the temporary one.' });
+
+  await query('update users set password = $2, must_change_password = false where id = $1', [req.user.id, hashPassword(next)]);
+  await query('delete from sessions where user_id = $1 and token <> $2', [req.user.id, req.token]);
+  res.json({ ok: true, user: publicUser({ ...req.user, must_change_password: false }) });
+}));
+
 app.get('/api/me', requireAuth, (req, res) => {
   res.json({ user: publicUser(req.user), company: publicCompany(req.company) });
 });

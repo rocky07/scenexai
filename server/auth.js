@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { query, route } from './db.js';
 
 const SESSION_DAYS = 7;
+const PASSWORD_CHANGE_ALLOWED = new Set(['/api/me', '/api/auth/logout', '/api/auth/change-password']);
 
 export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
@@ -35,12 +36,16 @@ export const requireAuth = route(async (req, res, next) => {
   if (!sessions.length) return res.status(401).json({ error: 'Please log in again.' });
 
   const { rows: users } = await query(
-    'select id, company_id, email, name, role, active from users where id = $1',
+    'select id, company_id, email, name, role, active, must_change_password from users where id = $1',
     [sessions[0].user_id],
   );
   const user = users[0];
   if (!user) return res.status(401).json({ error: 'Please log in again.' });
   if (user.active === false) return res.status(403).json({ error: 'This account has been disabled.' });
+  // Until a temporary password is replaced, only these calls are allowed.
+  if (user.must_change_password && !PASSWORD_CHANGE_ALLOWED.has(req.path)) {
+    return res.status(403).json({ error: 'You must choose a new password first.', code: 'password_change_required' });
+  }
 
   const { rows: companies } = await query('select * from companies where id = $1', [user.company_id]);
   const company = companies[0];
@@ -62,5 +67,12 @@ export const requireAdmin = (req, res, next) =>
   });
 
 export function publicUser(user) {
-  return { id: user.id, email: user.email, name: user.name, company_id: user.company_id, role: user.role || 'customer' };
+  return {
+    id: user.id,
+    email: user.email,
+    name: user.name,
+    company_id: user.company_id,
+    role: user.role || 'customer',
+    must_change_password: Boolean(user.must_change_password),
+  };
 }

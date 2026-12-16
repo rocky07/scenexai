@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api, getToken, setToken } from './api.js';
 import Login from './components/Login.jsx';
+import ChangePassword from './components/ChangePassword.jsx';
 import Shell from './components/Shell.jsx';
 
 export default function App() {
@@ -39,6 +40,15 @@ export default function App() {
 
   if (status === 'loading') return <div className="splash">Loading…</div>;
   if (status === 'out') return <Login onLogin={handleLogin} />;
+
+  if (session.user.must_change_password) {
+    return (
+      <ChangePassword
+        onDone={() => setSession((s) => ({ ...s, user: { ...s.user, must_change_password: false } }))}
+        onLogout={handleLogout}
+      />
+    );
+  }
 
   return (
     <Shell

@@ -68,7 +68,7 @@ export function mountAdmin(app) {
         [newId(), name],
       );
       await client.query(
-        'insert into users (id, company_id, email, name, password, role, active) values ($1, $2, $3, $4, $5, $6, true)',
+        'insert into users (id, company_id, email, name, password, role, active, must_change_password) values ($1, $2, $3, $4, $5, $6, true, true)',
         [newId(), rows[0].id, email, ownerName, hashPassword(password), 'customer'],
       );
       return rows[0];
@@ -128,13 +128,13 @@ export function mountAdmin(app) {
     if (pwError) return res.status(400).json({ error: pwError });
 
     const { rows } = await query(
-      'insert into users (id, company_id, email, name, password, role, active) values ($1, $2, $3, $4, $5, $6, true) returning *',
+      'insert into users (id, company_id, email, name, password, role, active, must_change_password) values ($1, $2, $3, $4, $5, $6, true, true) returning *',
       [newId(), company.id, email, name, hashPassword(password), 'customer'],
     );
     res.status(201).json({ user: publicUserRecord(rows[0]) });
   }));
 
-  // Enable or disable a login, or reset its password.
+  // Enable or disable a login, or set a temporary password. The customer must choose a new one at next login.
   app.put('/api/admin/users/:id', requireAdmin, route(async (req, res) => {
     const { rows } = await query('select * from users where id = $1', [req.params.id]);
     const user = rows[0];
@@ -150,6 +150,7 @@ export function mountAdmin(app) {
       const pwError = passwordError(body.password);
       if (pwError) return res.status(400).json({ error: pwError });
       changes.password = hashPassword(String(body.password));
+      changes.must_change_password = true;
     }
     const updated = Object.keys(changes).length ? await updateRow('users', user.id, changes) : user;
     res.json({ user: publicUserRecord(updated) });

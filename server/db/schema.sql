@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS users (
   name        text NOT NULL DEFAULT '',
   role        text NOT NULL DEFAULT 'customer',
   active      boolean NOT NULL DEFAULT true,
+  must_change_password boolean NOT NULL DEFAULT false, -- true after an admin sets a temporary password
   password    text NOT NULL,           -- hashed by auth.js hashPassword(), never plain text
   created_at  timestamptz NOT NULL DEFAULT now(),
   UNIQUE (email)

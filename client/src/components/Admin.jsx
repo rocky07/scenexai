@@ -90,7 +90,7 @@ function NewCompany({ onCreated, onError, onSaved }) {
           <input type="email" value={form.owner_email} onChange={set('owner_email')} required />
         </label>
         <label>
-          Temporary password (8+ characters)
+          Temporary password (8+ characters). The customer will be asked to choose their own at first login.
           <input type="password" value={form.owner_password} onChange={set('owner_password')} required minLength={8} />
         </label>
       </div>
@@ -195,6 +195,7 @@ function CompanyCard({ company, run }) {
                 <strong>{user.name}</strong> <span className="muted">{user.email}</span>
                 {user.role === 'admin' && <span className="status-pill on admin-tag">Scenex admin</span>}
                 {!user.active && <span className="status-pill admin-tag">Disabled</span>}
+                {user.must_change_password && <span className="status-pill admin-tag">Temporary password</span>}
               </div>
               <div className="draft-buttons">
                 {resetFor === user.id ? (
@@ -215,8 +216,8 @@ function CompanyCard({ company, run }) {
                       type="password"
                       value={resetPassword}
                       onChange={(e) => setResetPassword(e.target.value)}
-                      placeholder="New password"
-                      aria-label="New password"
+                      placeholder="Temporary password (8+)"
+                      aria-label="Temporary password"
                       minLength={8}
                     />
                     <button className="btn small primary" disabled={resetPassword.length < 8}>
@@ -272,10 +273,10 @@ function CompanyCard({ company, run }) {
           />
           <input
             type="password"
-            placeholder="Password (8+)"
+            placeholder="Temporary password (8+)"
             value={newUser.password}
             onChange={(e) => setNewUser({ ...newUser, password: e.target.value })}
-            aria-label="New user password"
+            aria-label="Temporary password for new user"
           />
           <button className="btn small" disabled={!newUser.name || !newUser.email || newUser.password.length < 8}>
             Add login

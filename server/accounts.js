@@ -27,6 +27,7 @@ export function publicUserRecord(user) {
     name: user.name,
     role: user.role || 'customer',
     active: user.active !== false,
+    must_change_password: Boolean(user.must_change_password),
   };
 }
 
