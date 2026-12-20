@@ -4,6 +4,8 @@ import Icon from './Icon.jsx';
 import Inbox from './Inbox.jsx';
 import Publish from './Publish.jsx';
 import Posts from './Posts.jsx';
+import Reviews from './Reviews.jsx';
+import Updates from './Updates.jsx';
 
 const NOTICES = {
   connected: 'Account connected.',
@@ -15,6 +17,7 @@ const NOTICES = {
 const BRAND = {
   facebook: { color: '#1877F2', letter: 'f' },
   linkedin: { color: '#0A66C2', letter: 'in' },
+  'google-business': { color: '#4285F4', letter: 'G' },
 };
 
 // Plugins list (Claude-style grid with filters), or one plugin's detail page when pluginId is set.
@@ -127,17 +130,22 @@ function PluginDetail({ plugin, initialTab, notice, onChange, onBack }) {
   const hasInbox = plugin.capabilities.inbox;
   const canPublish = Boolean(plugin.capabilities.publish);
   const hasPosts = Boolean(plugin.capabilities.feed);
-  const [tab, setTab] = useState(
-    (initialTab === 'inbox' && hasInbox) ||
-      (initialTab === 'publish' && canPublish) ||
-      (initialTab === 'posts' && hasPosts)
-      ? initialTab
-      : 'setup',
-  );
+  const hasReviews = Boolean(plugin.capabilities.reviews);
+  const hasUpdates = Boolean(plugin.capabilities.updates);
+  const available = {
+    inbox: hasInbox,
+    posts: hasPosts,
+    reviews: hasReviews,
+    updates: hasUpdates,
+    publish: canPublish,
+  };
+  const [tab, setTab] = useState(available[initialTab] ? initialTab : 'setup');
   const tabs = [
     ['setup', 'Setup'],
     ...(hasInbox ? [['inbox', 'Inbox']] : []),
     ...(hasPosts ? [['posts', 'Posts']] : []),
+    ...(hasReviews ? [['reviews', 'Reviews']] : []),
+    ...(hasUpdates ? [['updates', 'Updates']] : []),
     ...(canPublish ? [['publish', 'Publish']] : []),
   ];
 
@@ -173,6 +181,8 @@ function PluginDetail({ plugin, initialTab, notice, onChange, onBack }) {
       {tab === 'setup' && <Setup plugin={plugin} onChange={onChange} />}
       {tab === 'inbox' && hasInbox && <Inbox pluginId={plugin.id} />}
       {tab === 'posts' && hasPosts && <Posts plugin={plugin} />}
+      {tab === 'reviews' && hasReviews && <Reviews plugin={plugin} />}
+      {tab === 'updates' && hasUpdates && <Updates plugin={plugin} />}
       {tab === 'publish' && canPublish && <Publish plugin={plugin} />}
     </div>
   );

@@ -1745,3 +1745,33 @@ textarea:focus {
   font-size: 11px;
   padding: 2px 8px;
 }
+
+/* Google Business Profile: updates form and reviews */
+.update-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.update-grid .update-wide {
+  grid-column: 1 / -1;
+}
+
+.updates .publish-form label {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.update-photo {
+  width: 160px;
+  max-width: 100%;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: var(--radius);
+  border: 1px solid var(--border);
+}
+
+.draft-card.is-editing {
+  border-color: var(--accent);
+}

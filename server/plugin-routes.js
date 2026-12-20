@@ -186,6 +186,102 @@ export function mountPlugins(app, requireAuth) {
     }
   }));
 
+  // ---- Reviews and updates (plugins that declare capabilities.reviews or capabilities.updates) ----
+
+  const capabilityConnection = async (req, res, capability) => {
+    const plugin = pluginOr404(req, res);
+    if (!plugin) return null;
+    if (!plugin.capabilities[capability]) {
+      res.status(404).json({ error: `${plugin.name} has no ${capability}.` });
+      return null;
+    }
+    const conn = await connectionWithToken(req.company.id, plugin.id, req.params.connectionId);
+    if (!conn) {
+      res.status(404).json({ error: 'Account not found.' });
+      return null;
+    }
+    return { plugin, conn };
+  };
+
+  // 401: the person must reconnect. 400: the service would reject this input. 502: anything else.
+  const sendPluginError = (res, err) =>
+    res.status(err.reconnect ? 401 : err.badInput ? 400 : 502).json({
+      error: err.message,
+      needs_reconnect: Boolean(err.reconnect),
+    });
+
+  const connBase = '/api/plugins/:pluginId/connections/:connectionId';
+
+  app.get(`${connBase}/reviews`, requireAuth, route(async (req, res) => {
+    const own = await capabilityConnection(req, res, 'reviews');
+    if (!own) return;
+    try {
+      res.json(await own.plugin.reviews.list(own.conn));
+    } catch (err) {
+      sendPluginError(res, err);
+    }
+  }));
+
+  app.put(`${connBase}/reviews/:reviewId/reply`, requireAuth, route(async (req, res) => {
+    const own = await capabilityConnection(req, res, 'reviews');
+    if (!own) return;
+    try {
+      res.json(await own.plugin.reviews.reply(own.conn, req.params.reviewId, req.body?.comment));
+    } catch (err) {
+      sendPluginError(res, err);
+    }
+  }));
+
+  app.delete(`${connBase}/reviews/:reviewId/reply`, requireAuth, route(async (req, res) => {
+    const own = await capabilityConnection(req, res, 'reviews');
+    if (!own) return;
+    try {
+      res.json(await own.plugin.reviews.deleteReply(own.conn, req.params.reviewId));
+    } catch (err) {
+      sendPluginError(res, err);
+    }
+  }));
+
+  app.get(`${connBase}/updates`, requireAuth, route(async (req, res) => {
+    const own = await capabilityConnection(req, res, 'updates');
+    if (!own) return;
+    try {
+      res.json({ posts: await own.plugin.updates.list(own.conn) });
+    } catch (err) {
+      sendPluginError(res, err);
+    }
+  }));
+
+  app.post(`${connBase}/updates`, requireAuth, route(async (req, res) => {
+    const own = await capabilityConnection(req, res, 'updates');
+    if (!own) return;
+    try {
+      res.status(201).json({ post: await own.plugin.updates.create(own.conn, req.body || {}) });
+    } catch (err) {
+      sendPluginError(res, err);
+    }
+  }));
+
+  app.patch(`${connBase}/updates/:postId`, requireAuth, route(async (req, res) => {
+    const own = await capabilityConnection(req, res, 'updates');
+    if (!own) return;
+    try {
+      res.json({ post: await own.plugin.updates.update(own.conn, req.params.postId, req.body || {}) });
+    } catch (err) {
+      sendPluginError(res, err);
+    }
+  }));
+
+  app.delete(`${connBase}/updates/:postId`, requireAuth, route(async (req, res) => {
+    const own = await capabilityConnection(req, res, 'updates');
+    if (!own) return;
+    try {
+      res.json(await own.plugin.updates.remove(own.conn, req.params.postId));
+    } catch (err) {
+      sendPluginError(res, err);
+    }
+  }));
+
   // ---- Webhooks (plugins that declare capabilities.webhook) ----
 
   app.get('/api/plugins/:pluginId/webhook', route(async (req, res) => {

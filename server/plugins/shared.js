@@ -117,10 +117,20 @@ export async function connectionWithToken(companyId, pluginId, connectionId) {
   if (!row) return null;
   return {
     ...publicConnection(row),
+    id: row.id,
+    company_id: row.company_id,
     external_id: row.external_id,
     expires_at: row.expires_at,
     token: decrypt(row.token_enc),
   };
+}
+
+// Stores a refreshed token for a connection (used by plugins whose access tokens expire).
+export async function updateConnectionToken(connectionId, token, expiresAt) {
+  await query(
+    'update plugin_connections set token_enc = $2, expires_at = $3, updated_at = now() where id = $1',
+    [connectionId, encrypt(token), expiresAt],
+  );
 }
 
 // Used by webhooks: which company owns this external account?
