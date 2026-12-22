@@ -18,6 +18,7 @@ export default function Scheduled({ briefingId }) {
   const [error, setError] = useState('');
   const [running, setRunning] = useState('');
   const [openId, setOpenId] = useState(briefingId || null);
+  const [tab, setTab] = useState(briefingId ? 'briefings' : 'settings');
 
   async function load() {
     const next = await api('/scheduled');
@@ -41,7 +42,10 @@ export default function Scheduled({ briefingId }) {
 
   // Opening a briefing from the sidebar while this page is already showing.
   useEffect(() => {
-    if (briefingId) setOpenId(briefingId);
+    if (briefingId) {
+      setOpenId(briefingId);
+      setTab('briefings');
+    }
   }, [briefingId]);
 
   async function update(task, changes) {
@@ -90,6 +94,17 @@ export default function Scheduled({ briefingId }) {
       <p className="muted">Briefings are written on a schedule from your company profile, connected accounts and recent chats.</p>
       {error && <div className="error">{error}</div>}
 
+      <div className="segmented" role="tablist" aria-label="Scheduled views">
+        <button className={tab === 'settings' ? 'active' : ''} onClick={() => setTab('settings')}>
+          Settings
+        </button>
+        <button className={tab === 'briefings' ? 'active' : ''} onClick={() => setTab('briefings')}>
+          Briefings ({data.briefings.length})
+        </button>
+      </div>
+
+      {tab === 'settings' && (
+        <>
       <AutoPostCard
         accounts={accounts}
         initial={data.auto_post}
@@ -155,6 +170,10 @@ export default function Scheduled({ briefingId }) {
         ))}
       </div>
 
+        </>
+      )}
+
+      {tab === 'briefings' && (
       <section className="briefings">
         <h2>Briefings</h2>
         {data.briefings.length === 0 && <p className="muted">Nothing yet. Run a task to create the first one.</p>}
@@ -180,9 +199,14 @@ export default function Scheduled({ briefingId }) {
                   {formatDate(opened.created_at)} · {opened.provider === 'claude' ? 'Claude' : 'Local AI'}
                 </span>
               </div>
-              <button className="btn small ghost" onClick={() => deleteBriefing(opened)}>
-                Delete
-              </button>
+              <div className="draft-buttons">
+                <button className="btn small ghost" onClick={() => setOpenId(null)}>
+                  Close
+                </button>
+                <button className="btn small ghost" onClick={() => deleteBriefing(opened)}>
+                  Delete
+                </button>
+              </div>
             </header>
 
             {opened.posts?.length > 0 ? (
@@ -197,6 +221,7 @@ export default function Scheduled({ briefingId }) {
           </article>
         )}
       </section>
+      )}
     </div>
   );
 }
