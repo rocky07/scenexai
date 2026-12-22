@@ -56,6 +56,12 @@ export default function Shell({ session, onCompanyChange, onLogout }) {
     if (view.chatId === chatId) setView({ name: 'chat' });
   }
 
+  async function deleteBriefing(briefingId) {
+    await api(`/briefings/${briefingId}`, { method: 'DELETE' });
+    setBriefings((list) => list.filter((b) => b.id !== briefingId));
+    if (view.briefingId === briefingId) setView({ name: 'scheduled' });
+  }
+
   const sidebarActive = view.name === 'chat' ? 'chat' : view.name;
 
   return (
@@ -73,6 +79,7 @@ export default function Shell({ session, onCompanyChange, onLogout }) {
         onNav={navigate}
         onOpenChat={(chatId) => go({ name: 'chat', chatId })}
         onDeleteChat={deleteChat}
+        onDeleteBriefing={deleteBriefing}
         onProfile={() => go({ name: 'profile' })}
         onLogout={onLogout}
       />

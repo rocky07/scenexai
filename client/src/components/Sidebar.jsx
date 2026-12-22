@@ -23,6 +23,7 @@ export default function Sidebar({
   onOpenChat,
   onOpenBriefing,
   onDeleteChat,
+  onDeleteBriefing,
   onProfile,
   onLogout,
 }) {
@@ -80,6 +81,15 @@ export default function Sidebar({
               <button className="chat-link recent-link" onClick={() => onOpenBriefing(item.id)} title={item.title}>
                 <Icon name="clock" size={16} />
                 <span>{item.title}</span>
+              </button>
+              <button
+                className="icon-btn small"
+                aria-label={`Delete ${item.title}`}
+                onClick={() => {
+                  if (window.confirm('Delete this briefing?')) onDeleteBriefing(item.id);
+                }}
+              >
+                <Icon name="close" size={16} />
               </button>
             </div>
           ),
