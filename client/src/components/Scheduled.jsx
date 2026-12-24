@@ -8,6 +8,8 @@ const DESCRIPTIONS = {
   content_ideas: 'Three ready-to-post ideas for the coming week. Post them now, or turn on auto-post.',
 };
 
+const BRIEFINGS_PER_PAGE = 10;
+
 const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const hourLabel = (h) => `${String(h).padStart(2, '0')}:00`;
 const targetKey = (t) => `${t.plugin_id}/${t.connection_id}`;
@@ -19,6 +21,7 @@ export default function Scheduled({ briefingId }) {
   const [running, setRunning] = useState('');
   const [openId, setOpenId] = useState(briefingId || null);
   const [tab, setTab] = useState(briefingId ? 'briefings' : 'settings');
+  const [page, setPage] = useState(0);
 
   async function load() {
     const next = await api('/scheduled');
@@ -88,6 +91,14 @@ export default function Scheduled({ briefingId }) {
   if (!data) return <div className="screen muted">{error || 'Loading…'}</div>;
 
   const opened = data.briefings.find((b) => b.id === openId) || null;
+
+  // Briefings are listed a page at a time, so the list stays short as new ones are added.
+  const pageCount = Math.max(1, Math.ceil(data.briefings.length / BRIEFINGS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount - 1);
+  const pageBriefings = data.briefings.slice(
+    currentPage * BRIEFINGS_PER_PAGE,
+    (currentPage + 1) * BRIEFINGS_PER_PAGE,
+  );
 
   return (
     <div className="screen">
@@ -178,7 +189,7 @@ export default function Scheduled({ briefingId }) {
         <h2>Briefings</h2>
         {data.briefings.length === 0 && <p className="muted">Nothing yet. Run a task to create the first one.</p>}
         <div className="briefing-list">
-          {data.briefings.map((b) => (
+          {pageBriefings.map((b) => (
             <button
               key={b.id}
               className={`result-row ${b.id === openId ? 'active' : ''}`}
@@ -189,6 +200,24 @@ export default function Scheduled({ briefingId }) {
             </button>
           ))}
         </div>
+
+        {pageCount > 1 && (
+          <nav className="briefing-pager" aria-label="Briefing pages">
+            <button className="btn small ghost" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>
+              Previous
+            </button>
+            <span className="muted">
+              Page {currentPage + 1} of {pageCount}
+            </span>
+            <button
+              className="btn small ghost"
+              disabled={currentPage >= pageCount - 1}
+              onClick={() => setPage(currentPage + 1)}
+            >
+              Next
+            </button>
+          </nav>
+        )}
 
         {opened && (
           <article className="briefing-view">

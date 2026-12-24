@@ -1775,3 +1775,12 @@ textarea:focus {
 .draft-card.is-editing {
   border-color: var(--accent);
 }
+
+.briefing-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 13px;
+}
